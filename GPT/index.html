@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Neuromood Voice (OpenAI)</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <style>
+    body{font:15px/1.45 system-ui,-apple-system,Segoe UI,Roboto,Arial;margin:24px;max-width:820px}
+    h1{font-size:20px;margin:0 0 12px}
+    .row{display:flex;gap:8px;align-items:center;margin:8px 0}
+    button{padding:10px 14px;border:1px solid #ccc;border-radius:10px;cursor:pointer}
+    button:disabled{opacity:.5;cursor:not-allowed}
+    input,textarea{width:100%;padding:10px;border:1px solid #ccc;border-radius:10px}
+    #log{margin-top:14px;padding:12px;border:1px solid #eee;border-radius:10px;background:#fafafa;height:340px;overflow:auto;white-space:pre-wrap}
+    .me{color:#333}
+    .ai{color:#0a4}
+    .small{font-size:12px;color:#666}
+  </style>
+</head>
+<body>
+  <h1>Neuromood Voice (Mic → STT → /chat → /tts)</h1>
+
+  <div class="row">
+    <input id="emotion" placeholder="(optional) emotion e.g., stressed" />
+    <input id="eeg" placeholder="(optional) eeg_state e.g., high_beta" />
+  </div>
+
+  <div class="row">
+    <button id="start">🎙️ Start talking</button>
+    <button id="stop" disabled>⏹️ Stop</button>
+    <button id="sendText">➡️ Send typed text</button>
+  </div>
+
+  <div class="row">
+    <textarea id="typed" rows="2" placeholder="Or type your message here…"></textarea>
+  </div>
+
+  <div id="log"></div>
+
+<script>
+const startBtn  = document.getElementById("start");
+const stopBtn   = document.getElementById("stop");
+const sendBtn   = document.getElementById("sendText");
+const logEl     = document.getElementById("log");
+const typedEl   = document.getElementById("typed");
+const emoEl     = document.getElementById("emotion");
+const eegEl     = document.getElementById("eeg");
+
+let rec;                      // SpeechRecognition
+let speaking = false;
+const audioEl = new Audio();  // Streams /tts audio
+
+function log(line, cls="") {
+  const div = document.createElement("div");
+  if (cls) div.className = cls;
+  div.textContent = line;
+  logEl.appendChild(div);
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+/** Play neural TTS via GET /tts?text=... (server streams MP3). */
+async function speak(text) {
+  if (!text) return;
+  speaking = true;
+  try {
+    audioEl.onended = () => { speaking = false; };
+    audioEl.onerror = (e) => {
+      speaking = false;
+      log("TTS error (audio): " + (e?.message || "unknown"), "small");
+    };
+    audioEl.src = `/tts?text=${encodeURIComponent(text)}`;
+    await audioEl.play();
+  } catch (e) {
+    speaking = false;
+    log("TTS play failed: " + e.message, "small");
+  }
+}
+
+async function sendToBackend(userText) {
+  log("You: " + userText, "me");
+
+  const payload = {
+    message: userText,
+    emotion: emoEl.value.trim() || undefined,
+    eeg_state: eegEl.value.trim() || undefined
+  };
+
+  try {
+    const resp = await fetch("/chat", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    const data = await resp.json();
+    if (data.reply) {
+      log("AI: " + data.reply, "ai");
+      await speak(data.reply);         // stream TTS immediately
+    } else {
+      log("Error: " + JSON.stringify(data), "ai");
+    }
+  } catch (e) {
+    log("Request failed: " + e.message, "ai");
+  }
+}
+
+function startSTT() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { alert("Web Speech API not supported (try Chrome)."); return; }
+
+  rec = new SR();
+  rec.lang = "en-US";
+  rec.interimResults = false;
+  rec.continuous = true;
+
+  rec.onstart  = () => { startBtn.disabled = true; stopBtn.disabled = false; log("🎙️ Listening…","small"); };
+  rec.onerror  = (e) => log("STT error: " + e.error, "small");
+  rec.onend    = () => { startBtn.disabled = false; stopBtn.disabled = true; if (!speaking) log("⏹️ Stopped listening.","small"); };
+
+  rec.onresult = async (e) => {
+    const text = e.results[e.results.length - 1][0].transcript.trim();
+    if (!text) return;
+    rec.stop();                   // pause STT while TTS plays to avoid echo
+    await sendToBackend(text);
+    try { rec.start(); } catch {}
+  };
+
+  rec.start();
+}
+
+startBtn.onclick = startSTT;
+stopBtn.onclick  = () => rec && rec.stop();
+sendBtn.onclick  = () => {
+  const t = typedEl.value.trim();
+  if (t) sendToBackend(t);
+};
+</script>
+</body>
+</html>
